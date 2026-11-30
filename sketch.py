@@ -1,5 +1,5 @@
-# 알고리즘 과제 - 스트리밍 알고리즘 (Bloom Filter, Count-Min Sketch)
-# 02분반 2243035 장연수
+# 빅데이터 분석 과제 - 스트리밍 알고리즘 (Bloom Filter, Count-Min Sketch)
+# 2243035 장연수
 #
 # 두 자료구조 모두 구현함 (외부 라이브러리 X, 해시는 hashlib 만 사용)
 

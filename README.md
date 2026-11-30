@@ -1,6 +1,6 @@
 # 스트리밍 알고리즘 2종 구현 (Bloom Filter, Count-Min Sketch)
 
-알고리즘 02분반 과제 / 2243035 장연수
+빅데이터 분석 과제 / 2243035 장연수
 
 ## 파일
 - `sketch.py` : Bloom Filter, Count-Min Sketch 구현
