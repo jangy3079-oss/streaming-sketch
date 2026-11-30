@@ -6,8 +6,9 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-plt.rcParams['font.family'] = 'Noto Sans CJK KR'
+plt.rcParams['font.family'] = ['AppleGothic', 'Noto Sans CJK KR']  # 맥은 AppleGothic
 plt.rcParams['axes.unicode_minus'] = False
+plt.rcParams['mathtext.fontset'] = 'dejavusans'  # 로그축 10^-1 마이너스 깨짐 방지
 plt.rcParams['axes.spines.top'] = False
 plt.rcParams['axes.spines.right'] = False
 plt.rcParams['axes.grid'] = True

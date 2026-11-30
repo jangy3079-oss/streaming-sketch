@@ -1,6 +1,4 @@
-*.csv.bak
-online_retail.csv
-*.xlsx
+ratings.dat
 __pycache__/
 log.txt
 report/pg-*.png

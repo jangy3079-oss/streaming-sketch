@@ -1,5 +1,5 @@
 # 실험 돌리는 코드
-# 실행: python run_exp.py  (online_retail.csv 가 같은 폴더에 있어야 함)
+# 실행: python run_exp.py  (MovieLens 1M 의 ratings.dat 가 같은 폴더에 있어야 함)
 # 결과는 results/ 폴더에 csv로 저장됨
 
 import csv
@@ -11,20 +11,20 @@ import tracemalloc
 
 from sketch import BloomFilter, CountMinSketch, optimal_k
 
-FILE = 'online_retail.csv'
+FILE = 'ratings.dat'
 os.makedirs('results', exist_ok=True)
 random.seed(42)
 
 
 def stream():
-    # 파일을 한 줄씩 읽어서 (bloom용 key, cms용 key) 넘겨줌 -> 전체를 메모리에 안 올림
-    with open(FILE, newline='', encoding='utf-8') as f:
-        rd = csv.reader(f)
-        next(rd)  # 헤더 skip
-        for row in rd:
-            if len(row) < 2:
+    # ratings.dat 를 한 줄씩 읽어서 (bloom용 key, cms용 key) 넘겨줌 -> 전체를 메모리에 안 올림
+    # 형식: UserID::MovieID::Rating::Timestamp
+    with open(FILE, encoding='latin-1') as f:
+        for line in f:
+            p = line.strip().split('::')
+            if len(p) < 4:
                 continue  # 깨진 줄
-            yield row[0] + '|' + row[1], row[1]  # (InvoiceNo|StockCode, StockCode)
+            yield p[0] + '|' + p[1], p[1]  # (UserID|MovieID, MovieID)
 
 
 def save_csv(name, rows):
@@ -58,17 +58,17 @@ for a, b in stream():
 t_truth = time.perf_counter() - t
 
 n = len(truth_set)
-print('records', N, 'distinct pairs', n, 'distinct items', len(truth_cnt))
+print('records', N, 'distinct pairs', n, 'distinct movies', len(truth_cnt))
 print('parse only %.2fs, truth %.2fs' % (t_parse, t_truth))
 
-# false positive 측정용 음성 쿼리 만들기 (실제 invoice x 실제 상품 조합 중에 없는 것)
-invs = list(set(x.split('|')[0] for x in truth_set))
+# false positive 측정용 음성 쿼리 만들기 (실제 사용자 x 실제 영화 조합 중에 평가 안 한 것)
+users = list(set(x.split('|')[0] for x in truth_set))
 items = list(truth_cnt.keys())
-invs.sort()
+users.sort()
 items.sort()
 neg = []
 while len(neg) < 200000:
-    q = random.choice(invs) + '|' + random.choice(items)
+    q = random.choice(users) + '|' + random.choice(items)
     if q not in truth_set:
         neg.append(q)
 pos = random.sample(sorted(truth_set), 100000)
@@ -137,7 +137,7 @@ def run_cms(w, d):
             over += 1
     M = len(truth_cnt)
 
-    # 상위 100개(자주 나오는 상품)만 따로 상대오차
+    # 상위 100개(평가 많은 영화)만 따로 상대오차
     hh = 0
     for key in top100:
         hh += (est[key] - truth_cnt[key]) / truth_cnt[key]

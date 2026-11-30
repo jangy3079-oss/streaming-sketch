@@ -1,2 +1,2 @@
 w,d,size_KB,mae,mre,max_err,bound_eN,over_bound_ratio,top100_mre,top10_prec,insert_s,insert_per_s
-2719,5,53.1,9.49,1.0648,478,541.8,0.0,0.0092,1.0,1.334,406300
+2719,5,53.1,14.67,0.8027,697,999.9,0.0,0.0121,1.0,0.948,1055273

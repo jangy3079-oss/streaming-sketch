@@ -3,17 +3,13 @@
 알고리즘 02분반 과제 / 2243035 장연수
 
 ## 파일
-- `sketch.py` : Bloom Filter, Count-Min Sketch 직접 구현
+- `sketch.py` : Bloom Filter, Count-Min Sketch 구현
 - `run_exp.py` : ground truth 계산 + 기본 실험 + 파라미터 실험 → `results/*.csv`
 - `plot.py` : 그래프 생성 → `figs/*.png`
 
 ## 데이터
-UCI Online Retail (https://archive.ics.uci.edu/dataset/352/online+retail)
-xlsx를 받아서 csv로 한번 변환해서 씀 (용량 때문에 repo에는 안 올림)
-
-```
-python -c "import pandas as pd; pd.read_excel('Online Retail.xlsx', dtype={'InvoiceNo':str,'StockCode':str,'CustomerID':str}).to_csv('online_retail.csv', index=False)"
-```
+MovieLens 1M (https://grouplens.org/datasets/movielens/1m/)
+ml-1m.zip 받아서 압축 풀고 `ratings.dat` 를 이 폴더에 넣으면 됨 (용량 때문에 repo에는 안 올림)
 
 ## 실행
 ```
