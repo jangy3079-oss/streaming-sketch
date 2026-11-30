@@ -1,0 +1,2 @@
+m_bits,k,bits_per_elem,size_KB,fpr,fpr_theory,fn,fill,insert_s,insert_per_s,query_us
+5312250,7,10.0,648.5,0.007855,0.008193722065862417,0,0.5035,1.732,312952,1.082

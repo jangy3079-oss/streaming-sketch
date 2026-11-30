@@ -1,0 +1,6 @@
+*.csv.bak
+online_retail.csv
+*.xlsx
+__pycache__/
+log.txt
+report/pg-*.png

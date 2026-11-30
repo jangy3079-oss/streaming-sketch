@@ -1,0 +1,8 @@
+name,value
+records,541909
+distinct_pairs,531225
+distinct_items,4070
+parse_only_s,0.584
+truth_build_s,0.804
+set_query_us,0.182
+top1_item,85123A:2313

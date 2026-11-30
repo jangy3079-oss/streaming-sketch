@@ -1,0 +1,5 @@
+name,bytes
+exact set (GT),44988300
+Bloom Filter,664500
+exact dict (GT),311896
+Count-Min Sketch,226003

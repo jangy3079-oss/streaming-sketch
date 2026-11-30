@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>스트리밍 알고리즘 2종 구현 및 정확도·메모리 트레이드오프 분석</title>
+<style>
+  @page { size: A4; margin: 18mm 17mm 18mm 17mm; }
+  body { font-family: 'Noto Sans CJK KR', sans-serif; font-size: 10.5pt; line-height: 1.6; color: #191919; }
+  h1 { font-size: 17pt; margin: 0 0 4px 0; }
+  h2 { font-size: 13pt; margin: 22px 0 8px 0; padding-bottom: 3px; border-bottom: 1.5px solid #257de0; }
+  h3 { font-size: 11pt; margin: 14px 0 6px 0; }
+  .meta { color: #555; font-size: 10pt; margin-bottom: 14px; }
+  table { border-collapse: collapse; width: 100%; margin: 6px 0 10px 0; font-size: 9.3pt; }
+  th, td { border: 1px solid #c8c8c8; padding: 3px 6px; text-align: center; }
+  th { background: #f1f4f8; }
+  td.l, th.l { text-align: left; }
+  code, pre { font-family: 'DejaVu Sans Mono', monospace; font-size: 8.6pt; }
+  pre { background: #f6f6f6; border: 1px solid #ddd; padding: 7px 9px; white-space: pre-wrap; line-height: 1.4; }
+  img { display: block; margin: 6px auto; }
+  .fig { width: 82%; }
+  .cap { text-align: center; font-size: 9pt; color: #555; margin-bottom: 10px; }
+  .qa { border: 2px solid #257de0; background: #f3f8fe; padding: 8px 12px; margin: 10px 0; page-break-inside: avoid; }
+  .qa .q { font-weight: bold; font-size: 11pt; color: #0d4f99; }
+  .note { font-size: 9.3pt; color: #444; }
+  .pb { page-break-before: always; }
+  ul { margin: 4px 0; padding-left: 20px; }
+  b.hl { background: #fff1c2; }
+  .avoid { page-break-inside: avoid; }
+  h2, h3 { break-after: avoid; page-break-after: avoid; }
+  table, pre { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+
+<h1>스트리밍 알고리즘 2종 구현 및 정확도·메모리 트레이드오프 분석</h1>
+<div class="meta">알고리즘 (02분반) · 2243035 장연수 · 2026.11<br>
+구현 알고리즘: <b>Bloom Filter</b>, <b>Count-Min Sketch</b> (+ 파라미터 비교 실험)<br>
+소스코드: <b>https://github.com/jangy3079-oss/streaming-sketch</b></div>
+
+<h2>1. 데이터셋 설명</h2>
+<p>UCI <b>Online Retail Dataset</b>을 사용했다. 영국 온라인 소매업체의 2010-12-01 ~ 2011-12-09 거래 기록으로, 한 행이 "어떤 주문(Invoice)에서 어떤 상품(StockCode)을 몇 개 샀는지"를 나타내는 구매 이벤트다. 시간순으로 정렬된 이벤트 로그라서 스트림으로 처리하기 적합하다.</p>
+<table>
+<tr><th>항목</th><th>값</th><th>항목</th><th>값</th></tr>
+<tr><td>전체 레코드 수 (N)</td><td><b>541,909</b></td><td>컬럼</td><td>InvoiceNo, StockCode, Description, Quantity, InvoiceDate, UnitPrice, CustomerID, Country</td></tr>
+<tr><td>고유 (InvoiceNo, StockCode) 쌍</td><td>531,225</td><td>고유 상품(StockCode) 수</td><td>4,070</td></tr>
+<tr><td>최다 판매 상품</td><td>85123A (2,313회)</td><td>상품 빈도 중앙값</td><td>62회 (10회 이하 상품 21.7%)</td></tr>
+</table>
+<p>원본이 xlsx라서 csv로 한 번만 변환했고, 실험에서는 <code>csv.reader</code>로 <b>한 줄씩 읽는 generator</b>를 만들어서 전체 데이터를 메모리에 올리지 않도록 했다. 각 알고리즘이 스트림에서 받는 키는 다음과 같다.</p>
+<ul>
+<li><b>Bloom Filter</b>: <code>InvoiceNo|StockCode</code> → "이 주문에 이 상품이 들어 있었나?" (원소 포함 여부)</li>
+<li><b>Count-Min Sketch</b>: <code>StockCode</code> → "이 상품이 몇 번 팔렸나?" (항목별 빈도)</li>
+</ul>
+
+<h2>2. 선택한 알고리즘 개요</h2>
+<h3>2.1 Bloom Filter</h3>
+<p>크기 m인 비트 배열과 k개의 해시 함수를 쓴다. 삽입할 때는 k개 위치를 1로 바꾸고, 조회할 때는 k개 위치가 모두 1이면 "있음", 하나라도 0이면 "확실히 없음"을 반환한다. <b>False Negative는 절대 없고</b> False Positive만 생긴다. n개 원소를 넣었을 때 이론적 FPR은 (1 − e<sup>−kn/m</sup>)<sup>k</sup> 이고, 이를 최소로 만드는 k는 (m/n)·ln2 이다.</p>
+<h3>2.2 Count-Min Sketch (CMS)</h3>
+<p>d행 × w열 카운터 표를 쓴다. 원소가 들어오면 행마다 다른 해시로 고른 칸을 +1 하고, 빈도를 물으면 d개 칸 중 <b>최솟값</b>을 돌려준다. 다른 원소와 충돌하면 값이 커지기만 하므로 <b>항상 과대추정</b>(추정값 ≥ 실제값)이다. ε = e/w, δ = e<sup>−d</sup> 로 두면 "오차 ≤ εN"이 확률 1−δ 이상으로 성립한다.</p>
+
+<h2>3. 구현 방식</h2>
+<p>두 자료구조 모두 외부 라이브러리 없이 Python으로 직접 구현했다 (<code>sketch.py</code>). 해시는 <code>hashlib.md5</code> 한 번으로 128비트를 만들어 64비트 두 개(h1, h2)로 나누고, <b>double hashing</b> g<sub>i</sub>(x) = h1 + i·h2 (mod m) 으로 k개(또는 d개) 해시를 만들었다 (Kirsch–Mitzenmacher 기법). h2는 홀수로 강제해서 같은 칸만 반복되는 경우를 줄였다.</p>
+<pre>
+# Bloom Filter 핵심 (sketch.py)
+def add(self, x):
+    h1, h2 = hash2(x)
+    for i in range(self.k):
+        p = (h1 + i * h2) % self.m
+        self.bits[p &gt;&gt; 3] |= (1 &lt;&lt; (p &amp; 7))      # bytearray 로 비트 단위 저장
+
+def contains(self, x):
+    h1, h2 = hash2(x)
+    for i in range(self.k):
+        p = (h1 + i * h2) % self.m
+        if not (self.bits[p &gt;&gt; 3] &gt;&gt; (p &amp; 7)) &amp; 1:
+            return False        # 하나라도 0이면 확실히 없음
+    return True                 # 전부 1이면 아마 있음
+
+# Count-Min Sketch 핵심
+def add(self, x, c=1):
+    h1, h2 = hash2(x)
+    for i in range(self.d):
+        self.table[i][(h1 + i * h2) % self.w] += c
+
+def estimate(self, x):
+    h1, h2 = hash2(x)
+    return min(self.table[i][(h1 + i * h2) % self.w] for i in range(self.d))  # 실제 코드는 루프
+</pre>
+<p><b>Ground Truth</b>는 같은 스트림을 한 번 더 읽어 Python <code>set</code>(포함 여부)과 <code>dict</code>(정확한 빈도)로 계산했다.</p>
+<ul>
+<li><b>Bloom FPR 측정</b>: 실제 Invoice × 실제 StockCode 조합 중 <u>스트림에 없던 것</u> 200,000개를 랜덤 생성(seed=42)해서 조회 → "있음"이라고 답한 비율. FN은 실제 531,225개 원소 전부를 조회해서 확인했다.</li>
+<li><b>CMS 오차 측정</b>: 4,070개 상품 전체에 대해 (추정 − 실제)의 평균(MAE), 최대값, 상대오차(MRE), εN 한계 초과 비율, 상위 100개 상품의 상대오차, 추정 기준 Top-10과 실제 Top-10의 일치율(precision@10)을 계산했다.</li>
+<li><b>메모리</b>: ① 자료구조의 논리 크기(Bloom: m/8 바이트, CMS: w·d·4 바이트) ② <code>tracemalloc</code>으로 잰 파이썬 실제 메모리를 둘 다 기록했다.</li>
+<li><b>시간</b>: <code>time.perf_counter</code>로 스트림 전체 삽입 시간과 초당 처리량, 조회 1건당 시간을 쟀다. CSV 파싱만 하는 시간도 따로 재서 비교 기준으로 썼다.</li>
+</ul>
+
+<h2>4. 실험 환경</h2>
+<table>
+<tr><th>항목</th><th>내용</th></tr>
+<tr><td>CPU / RAM</td><td>Intel Xeon @ 2.10GHz, 2 vCPU / 7.8 GB (Linux 클라우드 VM)</td></tr>
+<tr><td>언어 / 라이브러리</td><td>Python 3.13 (표준 라이브러리: csv, hashlib, tracemalloc), 그래프만 matplotlib</td></tr>
+<tr><td>재현성</td><td>random.seed(42), 해시는 md5 고정이라 실행마다 결과 동일 (시간 측정만 약간 변동)</td></tr>
+</table>
+<p class="note">※ 가상머신이라 처리 시간은 실행마다 ±10~20% 정도 흔들렸다. 시간은 경향 위주로 보는 게 맞다.</p>
+
+<h2>5. 파라미터 설정</h2>
+<table>
+<tr><th>알고리즘</th><th>기본 설정</th><th>근거</th><th>비교 실험 범위</th></tr>
+<tr><td>Bloom Filter</td><td>m = 10n = 5,312,250 bit (648.5 KB), k = 7</td><td>원소당 10비트, k = (m/n)ln2 ≈ 6.9</td><td>① m/n ∈ {2,4,6,8,10,12,16,20} (k는 최적값)<br>② m = 8n 고정, k ∈ {1,2,3,4,5,6,8,10,12,16}</td></tr>
+<tr><td>Count-Min Sketch</td><td>w = 2,719, d = 5 (53.1 KB)</td><td>ε = 0.001 → w = ⌈e/ε⌉, δ ≈ 0.0067 → d = 5</td><td>w ∈ {100,200,500,1000,2000,5000,10000} × d ∈ {1,2,3,5,7} (35개 조합)</td></tr>
+</table>
+<p class="note">※ 실제 스트리밍에서는 n을 미리 알 수 없어서 예상치로 m을 정해야 한다. 이번 실험은 비교를 위해 ground truth의 n을 써서 m을 정했다.</p>
+
+<h2>6. 정확도 비교 결과</h2>
+<h3>6.1 기본 설정 결과</h3>
+<table>
+<tr><th>Bloom Filter (m=10n, k=7)</th><th>값</th><th>Count-Min Sketch (w=2719, d=5)</th><th>값</th></tr>
+<tr><td>실측 FPR</td><td><b>0.786%</b></td><td>MAE (평균 절대오차)</td><td><b>9.49회</b></td></tr>
+<tr><td>이론 FPR</td><td>0.819%</td><td>최대 오차 / 이론 한계 εN</td><td>478 / 541.8 (한계 초과 0%)</td></tr>
+<tr><td>False Negative</td><td><b>0건</b> / 531,225</td><td>상위 100개 상품 평균 상대오차</td><td><b>0.92%</b></td></tr>
+<tr><td>비트 배열 채워진 비율</td><td>50.4%</td><td>Top-10 일치율 (precision@10)</td><td><b>10/10</b></td></tr>
+<tr><td></td><td></td><td>전체 상품 평균 상대오차 (MRE)</td><td>106.5%</td></tr>
+</table>
+<p>Bloom Filter는 실측 FPR이 이론값과 거의 같았고(0.786% vs 0.819%), FN은 예상대로 0건이었다. 최적 k를 쓰면 비트 배열이 딱 절반쯤(50.4%) 채워진다는 이론도 그대로 나왔다.</p>
+<p>CMS는 <b>자주 팔리는 상품</b>에서는 오차가 1% 미만이고 Top-10도 다 맞췄지만, 전체 평균 상대오차는 106%로 컸다. 오차는 상품마다 비슷하게 ~10회 정도 붙는데, 1~2번 팔린 상품에 10이 더해지면 상대오차가 수백 %가 되기 때문이다. 즉 <b>CMS는 "많이 나오는 것"을 세는 데 강하고 드문 항목의 빈도는 믿기 어렵다.</b></p>
+
+<h3>6.2 파라미터 비교 — Bloom Filter</h3>
+<img class="fig" src="../figs/bloom_m.png">
+<div class="cap">그림 1. 원소당 비트 수에 따른 FPR (로그 축). 실측과 이론이 거의 겹친다.</div>
+<table>
+<tr><th>m/n</th><th>2</th><th>4</th><th>6</th><th>8</th><th>10</th><th>12</th><th>16</th><th>20</th></tr>
+<tr><td>최적 k</td><td>1</td><td>3</td><td>4</td><td>6</td><td>7</td><td>8</td><td>11</td><td>14</td></tr>
+<tr><td>크기 (KB)</td><td>129.7</td><td>259.4</td><td>389.1</td><td>518.8</td><td>648.5</td><td>778.2</td><td>1037.5</td><td>1296.9</td></tr>
+<tr><td>실측 FPR</td><td>39.2%</td><td>14.5%</td><td>5.52%</td><td>2.18%</td><td>0.786%</td><td>0.319%</td><td>0.049%</td><td>0.0055%</td></tr>
+<tr><td>삽입 (천 건/s)</td><td>494</td><td>392</td><td>374</td><td>346</td><td>314</td><td>285</td><td>254</td><td>215</td></tr>
+</table>
+<div class="avoid">
+<img class="fig" src="../figs/bloom_k.png">
+<div class="cap">그림 2. m = 8n 고정, k만 바꿨을 때 FPR. k=5에서 최소이고 그 이후로 다시 증가한다.</div>
+</div>
+<table>
+<tr><th>k</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th><th>6</th><th>8</th><th>10</th><th>12</th><th>16</th></tr>
+<tr><td>실측 FPR</td><td>11.65%</td><td>4.88%</td><td>3.05%</td><td>2.39%</td><td><b>2.15%</b></td><td>2.18%</td><td>2.55%</td><td>3.47%</td><td>4.86%</td><td>9.95%</td></tr>
+<tr><td>채워진 비율</td><td>11.8%</td><td>22.1%</td><td>31.3%</td><td>39.3%</td><td>46.5%</td><td>52.8%</td><td>63.2%</td><td>71.4%</td><td>77.7%</td><td>86.5%</td></tr>
+<tr><td>삽입 (천 건/s)</td><td>557</td><td>480</td><td>361</td><td>425</td><td>422</td><td>342</td><td>351</td><td>342</td><td>317</td><td>233</td></tr>
+</table>
+<p>이론상 최적 k = 8·ln2 ≈ 5.5 인데 실험에서도 k=5~6에서 최소였다. k가 작으면 비트를 적게 확인해서 우연히 다 1일 확률이 높고, k가 너무 크면 비트 배열이 거의 다 1로 차버려서(k=16일 때 86.5%) 오히려 FPR이 다시 커진다.</p>
+
+<h3>6.3 파라미터 비교 — Count-Min Sketch</h3>
+<img class="fig" src="../figs/cms_mae.png">
+<div class="cap">그림 3. w, d 조합별 평균 절대오차 (양축 로그). w가 커질수록 모든 d에서 오차가 줄어든다.</div>
+<table>
+<tr><th>w (d=5)</th><th>100</th><th>200</th><th>500</th><th>1000</th><th>2000</th><th>5000</th><th>10000</th></tr>
+<tr><td>크기 (KB)</td><td>2.0</td><td>3.9</td><td>9.8</td><td>19.5</td><td>39.1</td><td>97.7</td><td>195.3</td></tr>
+<tr><td>MAE</td><td>3807</td><td>1573</td><td>425.5</td><td>122.4</td><td>23.9</td><td>0.97</td><td>0.05</td></tr>
+<tr><td>최대 오차</td><td>7077</td><td>4383</td><td>1743</td><td>968</td><td>436</td><td>297</td><td>72</td></tr>
+<tr><td>상위100 상대오차</td><td>393%</td><td>167%</td><td>44.0%</td><td>13.1%</td><td>2.59%</td><td>0.01%</td><td>0.00%</td></tr>
+<tr><td>Top-10 일치</td><td>3/10</td><td>3/10</td><td>6/10</td><td>8/10</td><td>9/10</td><td>10/10</td><td>10/10</td></tr>
+</table>
+<table>
+<tr><th>d (w=2000)</th><th>1</th><th>2</th><th>3</th><th>5</th><th>7</th></tr>
+<tr><td>크기 (KB)</td><td>7.8</td><td>15.6</td><td>23.4</td><td>39.1</td><td>54.7</td></tr>
+<tr><td>MAE</td><td>273.3</td><td>109.9</td><td>59.0</td><td>23.9</td><td>11.3</td></tr>
+<tr><td>εN 한계 초과 비율</td><td>9.09%</td><td>0.81%</td><td>0.20%</td><td>0%</td><td>0%</td></tr>
+<tr><td>Top-10 일치</td><td>1/10</td><td>7/10</td><td>9/10</td><td>9/10</td><td>9/10</td></tr>
+</table>
+<p>d=1이면 사실상 해시 테이블 하나에 충돌이 그대로 쌓이는 것이라 Top-10도 거의 못 맞췄다. d를 2~3으로만 늘려도 오차가 크게 줄었다. 한계 초과 비율도 d=1일 때 9%로, 이론상 허용치 e<sup>−1</sup>≈36.8% 이내지만 d가 커질수록 0%로 떨어져서 δ = e<sup>−d</sup> 보장이 실제로 확인됐다.</p>
+
+<h2>7. 메모리 사용량 비교 결과</h2>
+<img class="fig" src="../figs/memory.png">
+<div class="cap">그림 4. 기본 설정에서 tracemalloc으로 잰 실제 메모리 (로그 축)</div>
+<table>
+<tr><th>자료구조</th><th>논리 크기</th><th>파이썬 실제 메모리</th><th>비고</th></tr>
+<tr><td class="l">정확한 set (531,225개 문자열)</td><td>-</td><td>43,934 KB</td><td class="l">문자열 객체 + 해시테이블, 원소당 약 85 바이트</td></tr>
+<tr><td class="l"><b>Bloom Filter</b> (m=10n, k=7)</td><td>648.5 KB</td><td><b>648.9 KB</b></td><td class="l">set의 <b>1.5% (약 68배 절약)</b>, 원소당 10비트</td></tr>
+<tr><td class="l">정확한 dict (4,070개 상품)</td><td>-</td><td>304.6 KB</td><td class="l">키 종류가 적어서 원래 작음</td></tr>
+<tr><td class="l"><b>Count-Min Sketch</b> (2719×5)</td><td>53.1 KB</td><td><b>220.7 KB</b></td><td class="l">파이썬 list 오버헤드로 논리 크기의 4.2배</td></tr>
+</table>
+<ul>
+<li><b>Bloom Filter</b>는 <code>bytearray</code>로 구현해서 논리 크기와 실제 메모리가 거의 같았다. 원소가 몇 글자든 원소당 10비트만 쓰기 때문에 정확한 set 대비 68배 작다.</li>
+<li><b>CMS</b>는 파이썬 list of list라서 칸마다 8바이트 포인터 + int 객체가 붙어 실제로는 4배 넘게 컸다. <code>array('i')</code>나 numpy int32로 바꾸면 53 KB 수준이 된다.</li>
+<li>이 데이터는 상품 종류가 4,070개뿐이라 <b>정확한 dict도 300 KB밖에 안 돼서 CMS의 메모리 이점이 거의 없었다.</b> CMS는 키 종류가 수십만~수백만 개(예: 531,225개 쌍을 세는 경우 정확한 dict는 set처럼 40 MB 이상)일 때 의미가 생긴다. 반대로 sketch 크기는 키 종류와 무관하게 w·d로 고정이다.</li>
+</ul>
+<div class="avoid">
+<img class="fig" src="../figs/cms_mem.png">
+<div class="cap">그림 5. CMS를 같은 메모리(w·d)로 맞췄을 때의 오차. 작은 메모리에선 d=1이, 큰 메모리에선 d≥3이 유리하다.</div>
+</div>
+<table>
+<tr><th>메모리 예산</th><th colspan="3">조합별 MAE</th></tr>
+<tr><td>≈ 3.9 KB</td><td>w=1000, d=1 → <b>548.5</b></td><td>w=500, d=2 → 722.0</td><td>w=200, d=5 → 1572.9</td></tr>
+<tr><td>≈ 39 KB</td><td>w=10000, d=1 → 56.4</td><td>w=5000, d=2 → 24.6</td><td>w=2000, d=5 → <b>23.9</b></td></tr>
+<tr><td>≈ 55~78 KB</td><td>w=10000, d=2 → 6.47</td><td>w=5000, d=3 → <b>6.34</b> (58.6KB)</td><td>w=2000, d=7 → 11.3</td></tr>
+</table>
+
+<h2>8. 처리 시간 비교 결과</h2>
+<table>
+<tr><th>작업 (스트림 541,909건)</th><th>전체 시간</th><th>처리량</th><th>조회 1건</th></tr>
+<tr><td class="l">CSV 파싱만 (기준)</td><td>0.58 s</td><td>약 928천 건/s</td><td>-</td></tr>
+<tr><td class="l">Ground Truth (set + dict 동시)</td><td>0.80 s</td><td>약 674천 건/s</td><td>set 조회 0.18 μs</td></tr>
+<tr><td class="l">Bloom Filter (m=10n, k=7)</td><td>1.73 s</td><td>약 313천 건/s</td><td>1.08 μs</td></tr>
+<tr><td class="l">Count-Min Sketch (2719×5)</td><td>1.33 s</td><td>약 406천 건/s</td><td>-</td></tr>
+</table>
+<div class="avoid">
+<img class="fig" src="../figs/bloom_k_time.png" style="width:66%">
+<div class="cap">그림 6. Bloom Filter: k가 커질수록 처리량 감소 (k=1: 557천 → k=16: 233천 건/s)</div>
+</div>
+<p>속도는 오히려 정확한 set/dict이 더 빨랐다. 파이썬의 set/dict는 C로 구현돼 있지만, 우리 구현은 원소마다 md5를 계산하고 파이썬 루프로 k(또는 d)번 비트/카운터를 건드리기 때문이다. Bloom은 k에, CMS는 d에 비례해서 느려졌다(그림 6, 그림 7). 스트리밍 알고리즘의 이점은 <b>속도가 아니라 메모리</b>라는 점을 확인했다. C 구현이나 더 가벼운 해시(MurmurHash 등)를 쓰면 시간 차이는 크게 줄어들 것이다.</p>
+<div class="avoid">
+<img class="fig" src="../figs/cms_time.png" style="width:66%">
+<div class="cap">그림 7. CMS: depth별 처리량 (w = 2000). d=3 측정값은 VM 측정 오차로 튀었다.</div>
+</div>
+
+<h2>9. 알고리즘별 장단점 분석</h2>
+<table>
+<tr><th></th><th class="l">장점</th><th class="l">단점</th></tr>
+<tr><td><b>Bloom Filter</b></td>
+<td class="l">· 원소 크기와 무관하게 원소당 몇 비트만 사용 (이번 실험 68배 절약)<br>· False Negative 0 → "없다"는 답은 100% 믿을 수 있음<br>· 이론 FPR이 실측과 거의 같아서 m, k를 미리 계산해 정할 수 있음</td>
+<td class="l">· False Positive가 존재 (0.79%)<br>· 삭제 불가 (Counting Bloom Filter 필요)<br>· n을 미리 알아야 m을 정할 수 있음, n이 예상보다 크면 FPR 급증<br>· 원소 자체를 꺼낼 수 없음</td></tr>
+<tr><td><b>Count-Min Sketch</b></td>
+<td class="l">· 키 종류 수와 무관하게 w·d 고정 메모리<br>· 항상 과대추정 + εN 오차 한계가 보장됨 (실험에서 확인)<br>· 많이 나오는 항목(heavy hitter)은 매우 정확 (상위 100개 오차 0.92%)<br>· 두 sketch를 칸끼리 더하면 병합 가능 → 분산 처리에 좋음</td>
+<td class="l">· 오차가 전체 스트림 길이 N에 비례 → 드문 항목은 상대오차가 매우 큼 (MRE 106%)<br>· 키 종류가 적으면 그냥 dict가 더 작고 정확함<br>· 키 목록을 저장하지 않아 Top-k를 뽑으려면 후보 키나 별도 heap이 필요</td></tr>
+</table>
+
+<h2 class="pb">10. 최종 분석 질문</h2>
+
+<div class="qa">
+<div class="q">Q1. 정확도와 메모리 사이에는 어떤 trade-off가 있었는가?</div>
+<p><b class="hl">메모리를 늘리면 정확도는 좋아지지만, 그 관계는 선형이 아니었다.</b></p>
+<ul>
+<li><b>Bloom Filter</b>: FPR이 메모리에 대해 <b>지수적으로</b> 줄었다. 원소당 2비트씩 늘릴 때마다 FPR이 약 2.5~3배씩 작아졌다(8비트 2.18% → 10비트 0.79% → 12비트 0.32%). 대신 set 대비 1.5% 메모리라는 큰 이득을 얻는 대가로 0.79%의 오답을 감수해야 한다.</li>
+<li><b>Count-Min Sketch</b>: w를 2배로 늘리면 오차가 대략 절반 이하로 줄었고, w가 커서 충돌이 드물어지면(w=5000, d≥3) 오차가 거의 0으로 급격히 떨어졌다. 다만 정확도의 기준이 무엇이냐에 따라 필요한 메모리가 크게 달랐다: Top-10을 맞추는 데는 20~40 KB면 충분했지만, 드문 상품까지 정확하려면 100 KB 이상이 필요했고 이는 정확한 dict(300 KB)와 큰 차이가 없었다.</li>
+<li>결론적으로 <b>"어느 정도의 오차를 허용할지"를 먼저 정하면 필요한 메모리가 이론식으로 거의 정확히 계산된다</b>는 것이 가장 큰 수확이었다.</li>
+</ul>
+</div>
+
+<div class="qa">
+<div class="q">Q2. 파라미터 증가가 항상 성능 향상으로 이어졌는가?</div>
+<p><b class="hl">아니다. "크기" 파라미터(m, w)는 늘릴수록 정확해졌지만, "개수" 파라미터(k, d)는 최적점이 있었고 넘으면 손해였다.</b></p>
+<ul>
+<li><b>Bloom의 k</b>: m=8n에서 k=5일 때 FPR 2.15%로 최소였고, k=16으로 늘리자 <b>FPR이 9.95%로 4.6배 나빠졌고</b> 처리량도 557천 → 233천 건/s로 떨어졌다. 비트 배열이 86.5%까지 차버리기 때문이다.</li>
+<li><b>CMS의 d</b>: w를 고정하면 d가 클수록 오차가 줄었지만 처리 시간이 늘었다. 그리고 <b>메모리를 고정하면 d가 클수록 좋은 게 아니었다</b> — 3.9 KB 예산에서는 d=1(MAE 548)이 d=5(MAE 1573)보다 3배 정확했다. 행을 늘리면 행 하나의 폭이 좁아져 충돌이 많아지기 때문이다. 39 KB 이상 예산에서야 d=3~5가 유리해졌다.</li>
+<li><b>m, w</b>: 정확도는 단조 증가했지만, Bloom은 m이 커지면 최적 k도 커져서 처리 속도가 느려졌다(m/n=2: 494천 → 20: 215천 건/s). CMS도 w=5000 이후로는 Top-10 정확도가 이미 10/10이라 메모리만 늘어나는 구간이었다.</li>
+</ul>
+</div>
+
+<div class="qa">
+<div class="q">Q3. 어떤 알고리즘이 가장 실용적이라고 판단되는가?</div>
+<p><b class="hl">이번 실험 기준으로는 Bloom Filter가 가장 실용적이라고 판단한다.</b></p>
+<ul>
+<li>메모리 절약 효과가 확실했다 (43.9 MB → 0.65 MB, 68배).</li>
+<li>이론 FPR과 실측이 거의 일치해서 (0.819% vs 0.786%) <b>배포 전에 m, k를 계산만으로 정할 수 있다.</b></li>
+<li>"없다"는 답은 항상 맞기 때문에, DB/디스크 조회 앞에 두는 필터로 쓰면 틀려도 손해가 "불필요한 조회 한 번"뿐이라 안전하다.</li>
+<li>반면 CMS는 이 데이터처럼 키 종류가 적으면 dict보다 이득이 작았고, 드문 항목 오차가 커서 쓰임새가 heavy hitter 쪽으로 한정된다. 키 종류가 매우 많은 환경에서는 CMS도 충분히 실용적이다.</li>
+</ul>
+</div>
+
+<div class="qa">
+<div class="q">Q4. 실제 서비스 로그 분석에 적용한다면 어떤 알고리즘을 선택할 것인가?</div>
+<p><b class="hl">로그 "분석"이 목적이라면 Count-Min Sketch(+ Top-k heap)를 주력으로 고르고, Bloom Filter는 중복 제거용으로 함께 쓰겠다.</b></p>
+<ul>
+<li>서비스 로그 분석에서 실제로 많이 묻는 건 "가장 많이 호출된 API/URL은?", "특정 IP의 요청이 갑자기 몰렸나?" 같은 <b>빈도 질문</b>이다. 로그의 URL·IP·사용자 ID는 종류가 수백만 개라 정확한 dict는 메모리가 감당이 안 되지만, CMS는 고정 크기로 처리할 수 있다.</li>
+<li>이번 실험에서도 CMS는 <b>자주 나오는 항목은 1% 미만 오차, Top-10 10/10</b>으로 정확했다. 인기 페이지 순위나 트래픽 급증 탐지에 필요한 건 정확히 이런 성질이다. 시간 구간별(예: 1분) sketch를 만들어 두면 칸끼리 더해서 병합할 수 있어 분산 수집에도 맞다.</li>
+<li>Bloom Filter는 "이 이벤트 ID를 이미 처리했나?"(재전송된 로그 중복 제거), "처음 방문한 사용자인가?" 판별에 앞단 필터로 쓴다.</li>
+<li>설정은 이번 실험 결과를 참고해 CMS는 d=3~5, w는 허용 오차 ε로부터 w = e/ε로 잡고, 파이썬 list 대신 numpy/C 배열로 구현해 논리 크기만큼만 메모리를 쓰게 하겠다.</li>
+</ul>
+</div>
+
+<h2>11. 결론</h2>
+<p>Online Retail 구매 이벤트 541,909건을 한 줄씩 스트리밍하며 Bloom Filter와 Count-Min Sketch를 직접 구현해 정확한 set/dict와 비교했다. Bloom Filter는 set의 1.5% 메모리로 FPR 0.79%(이론 0.82%), FN 0을 달성했고, CMS는 53 KB(논리 크기)로 상위 상품 빈도를 1% 미만 오차로 추정하고 Top-10을 모두 맞췄다. 파라미터 실험에서 크기 파라미터(m, w)는 늘릴수록 정확해졌지만, 해시 개수(k, d)는 최적점이 있어서 무작정 늘리면 정확도나 속도가 오히려 나빠졌다. 또 스트리밍 알고리즘은 속도보다 <b>메모리</b>를 아끼는 도구이며, 키 종류가 적은 데이터에서는 정확한 자료구조가 더 나을 수도 있다는 점을 확인했다. 결국 어떤 알고리즘이든 <b>허용 오차를 먼저 정하고 이론식으로 파라미터를 정하는 것</b>이 실제 적용의 핵심이라고 생각한다.</p>
+
+<h3>소스코드 및 실행 방법</h3>
+<p>GitHub: <b>https://github.com/jangy3079-oss/streaming-sketch</b><br>
+<code>sketch.py</code> (알고리즘 구현) · <code>run_exp.py</code> (실험, 결과 csv 저장) · <code>plot.py</code> (그래프)<br>
+실행: <code>python run_exp.py &amp;&amp; python plot.py</code> (약 2~3분)</p>
+<p class="note">데이터 출처: Chen, D. (2015). Online Retail [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C5BW33</p>
+
+</body>
+</html>
